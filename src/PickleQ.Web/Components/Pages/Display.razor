@@ -1,0 +1,172 @@
+@page "/display/{SessionId:guid}"
+@rendermode InteractiveServer
+@implements IDisposable
+@inject ISender Sender
+@inject SessionNotifier Notifier
+
+<div class="min-h-screen bg-slate-900 text-white p-6">
+    @if (_board is null)
+    {
+        <p class="text-center text-slate-400 py-24 text-2xl">Loading…</p>
+    }
+    else
+    {
+        <div class="flex items-center justify-between mb-6 flex-wrap gap-2">
+            <h1 class="text-3xl font-bold tracking-tight">@_board.Name</h1>
+            <div class="text-slate-400 text-lg font-mono tabular-nums">
+                @Fmt(_board.ElapsedSeconds + Since()) · @_board.Overview.ActiveCourts/@_board.Overview.TotalCourts courts · @_board.Overview.WaitingPlayers waiting
+            </div>
+        </div>
+
+        <div class="grid grid-cols-2 lg:grid-cols-3 gap-5 mb-8">
+            @foreach (var c in _board.Courts)
+            {
+                @if (c.Status == CourtStatus.Playing && c.Game is not null)
+                {
+                    var g = c.Game;
+                    var since = g.IsPaused ? 0 : Since();
+                    var remaining = g.DurationSeconds - (g.ElapsedSeconds + since);
+                    var over = remaining < 0;
+                    var warn = !over && remaining <= 90;
+                    var ink = over ? "text-red-400" : warn ? "text-amber-300" : "text-emerald-400";
+                    <div class="bg-slate-800 rounded-2xl p-5">
+                        <div class="flex items-center justify-between mb-2">
+                            <span class="text-xl font-semibold">@c.Label</span>
+                            <span class="@($"text-sm font-medium {ink}")">@(g.IsPaused ? "Paused" : over ? "Overtime" : "Playing")</span>
+                        </div>
+                        <div class="@($"font-mono tabular-nums text-6xl font-bold text-center my-3 {ink}")">@(over ? $"+{Fmt(-remaining)}" : Fmt(remaining))</div>
+                        <div class="grid grid-cols-2 gap-3 text-lg">
+                            <div>
+                                @foreach (var p in g.TeamA)
+                                {
+                                    <div class="flex items-center gap-2 py-0.5">@Avatar(p.PhotoUrl, 22)<span class="truncate">@p.Name</span></div>
+                                }
+                            </div>
+                            <div>
+                                @foreach (var p in g.TeamB)
+                                {
+                                    <div class="flex items-center gap-2 py-0.5">@Avatar(p.PhotoUrl, 22)<span class="truncate">@p.Name</span></div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="bg-slate-800/50 border border-dashed border-slate-700 rounded-2xl p-5 grid place-items-center">
+                        <span class="text-2xl text-slate-500">@c.Label · Open</span>
+                    </div>
+                }
+            }
+        </div>
+
+        @if (_queue is not null && _queue.Queue.Count > 0)
+        {
+            <h2 class="text-xl font-semibold text-slate-300 mb-3">Up next</h2>
+            <div class="grid grid-cols-3 gap-4">
+                @for (var grp = 0; grp < 3; grp++)
+                {
+                    var members = _queue.Queue.Skip(grp * 4).Take(4).ToList();
+                    <div class="bg-slate-800 rounded-2xl p-4">
+                        <div class="text-xs uppercase tracking-wide text-slate-500 mb-2">Next up @(grp + 1)</div>
+                        @if (members.Count == 0)
+                        {
+                            <p class="text-slate-600">—</p>
+                        }
+                        else
+                        {
+                            @foreach (var e in members)
+                            {
+                                <div class="flex items-center gap-2 py-1 text-lg">@Avatar(e.PhotoUrl, 20)<span class="flex-1 truncate">@e.Name</span><span class="font-mono text-sm text-slate-500">@Fmt(e.WaitSeconds + Since())</span></div>
+                            }
+                        }
+                    </div>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public Guid SessionId { get; set; }
+
+    private BoardDto? _board;
+    private QueueDto? _queue;
+    private DateTime _loadedAt = DateTime.UtcNow;
+    private System.Timers.Timer? _timer;
+    private int _ticks;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Reload();
+        Notifier.Changed += OnNotified;
+        _timer = new System.Timers.Timer(1000) { AutoReset = true };
+        _timer.Elapsed += OnTick;
+        _timer.Start();
+    }
+
+    private async void OnTick(object? sender, System.Timers.ElapsedEventArgs e)
+    {
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                _ticks++;
+                if (_ticks % 10 == 0) await Reload();
+                StateHasChanged();
+            });
+        }
+        catch { }
+    }
+
+    private Task OnNotified(Guid id)
+    {
+        if (id == SessionId) _ = ReloadDeferred();
+        return Task.CompletedTask;
+    }
+
+    private async Task ReloadDeferred()
+    {
+        try
+        {
+            await Task.Yield();
+            await InvokeAsync(async () => { await Reload(); StateHasChanged(); });
+        }
+        catch { }
+    }
+
+    private async Task Reload()
+    {
+        var b = await Sender.Send(new GetBoardQuery(SessionId));
+        if (b.Succeeded) _board = b.Data;
+        var q = await Sender.Send(new GetQueueQuery(SessionId));
+        if (q.Succeeded) _queue = q.Data;
+        _loadedAt = DateTime.UtcNow;
+    }
+
+    private int Since() => _board?.Status == SessionStatus.Paused ? 0 : (int)Math.Max(0, (DateTime.UtcNow - _loadedAt).TotalSeconds);
+
+    private static string Fmt(int secs)
+    {
+        secs = Math.Max(0, secs);
+        return $"{secs / 60}:{(secs % 60):D2}";
+    }
+
+    private RenderFragment Avatar(string? photo, int px) => builder =>
+    {
+        if (!string.IsNullOrEmpty(photo))
+        {
+            builder.OpenElement(0, "img");
+            builder.AddAttribute(1, "src", photo);
+            builder.AddAttribute(2, "class", "rounded-full object-cover shrink-0");
+            builder.AddAttribute(3, "style", $"width:{px}px;height:{px}px;");
+            builder.CloseElement();
+        }
+    };
+
+    public void Dispose()
+    {
+        Notifier.Changed -= OnNotified;
+        if (_timer is not null) { _timer.Elapsed -= OnTick; _timer.Dispose(); }
+    }
+}

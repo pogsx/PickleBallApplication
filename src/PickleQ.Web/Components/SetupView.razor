@@ -1,0 +1,273 @@
+@inject ISender Sender
+@inject IJSRuntime JS
+
+@if (Error is not null)
+{
+    <div class="max-w-3xl mx-auto px-5 pt-6">
+        <div class="rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-2">@Error</div>
+    </div>
+}
+
+@if (SelectedId is Guid && Board is not null && Board.Status == SessionStatus.Upcoming)
+{
+    <div class="max-w-3xl mx-auto px-5 py-10">
+        <div class="flex items-center gap-3 mb-8">
+            <div class="h-9 w-9 rounded-xl bg-teal-600 grid place-items-center text-white font-bold">PQ</div>
+            <h1 class="text-2xl font-bold tracking-tight">Open Play</h1>
+        </div>
+
+        <div class="flex items-center justify-between mb-4">
+            <button @onclick="() => OnSelect.InvokeAsync(null)" class="text-sm text-slate-500 hover:text-slate-900">&larr; All sessions</button>
+            <button @onclick="() => DeleteSession(Board!.SessionId, Board!.Name)" disabled="@_busy" class="text-sm text-red-500 hover:text-red-700 disabled:opacity-50">Delete session</button>
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-6">
+            <h2 class="font-semibold mb-1">@Board.Name</h2>
+            <p class="text-slate-500 text-sm mb-5">@Board.Overview.TotalPlayers players checked in · @Board.Overview.TotalCourts courts</p>
+
+            <div class="flex gap-2 mb-6">
+                <input @bind="_playerName" @bind:event="oninput" placeholder="Player name"
+                       class="flex-1 rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                <select @bind="_playerSkill" class="rounded-lg border border-slate-300 px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500">
+                    @foreach (var s in _skills)
+                    {
+                        <option value="@s">@SkillLabel(s)</option>
+                    }
+                </select>
+                <button @onclick="AddPlayer" disabled="@_busy"
+                        class="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 font-medium disabled:opacity-50">+ Add</button>
+            </div>
+
+            <button @onclick="Start" disabled="@(_busy || Board.Overview.TotalPlayers < 4)"
+                    class="@($"w-full rounded-xl py-3.5 font-semibold flex items-center justify-center gap-2 {(Board.Overview.TotalPlayers >= 4 ? "bg-teal-600 hover:bg-teal-700 text-white" : "bg-slate-200 text-slate-400 cursor-not-allowed")}")">
+                ▶ Start session
+            </button>
+            @if (Board.Overview.TotalPlayers < 4)
+            {
+                <p class="text-center text-sm text-slate-400 mt-2">Add at least 4 players to start.</p>
+            }
+        </div>
+    </div>
+}
+else
+{
+    <div class="max-w-3xl mx-auto px-5 py-10">
+        <div class="flex items-center gap-3 mb-8">
+            <div class="h-9 w-9 rounded-xl bg-teal-600 grid place-items-center text-white font-bold">PQ</div>
+            <h1 class="text-2xl font-bold tracking-tight">Open Play</h1>
+        </div>
+
+        @if (Sessions.Count > 0)
+        {
+            <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 mb-6">
+                <h2 class="font-semibold mb-4">Sessions</h2>
+                <div class="divide-y divide-slate-100">
+                    @foreach (var s in Sessions)
+                    {
+                        <div class="flex items-center justify-between py-3 -mx-2 px-2 rounded-lg hover:bg-slate-50">
+                            <button @onclick="() => OnSelect.InvokeAsync(s.Id)" class="flex-1 text-left">
+                                <div class="font-medium">@s.Name</div>
+                                <div class="text-xs text-slate-400">@s.NumCourts courts</div>
+                            </button>
+                            <span class="@($"text-xs px-2 py-0.5 rounded-full font-medium {StatusClass(s.Status)}")">@s.Status</span>
+                            <button @onclick="() => DeleteSession(s.Id, s.Name)" disabled="@_busy" title="Delete session"
+                                    class="ml-3 text-slate-300 hover:text-red-500 px-2 py-1 disabled:opacity-50">✕</button>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
+        <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-6 mb-6">
+            <div class="flex items-center justify-between mb-1">
+                <h2 class="font-semibold">Import from ReClub</h2>
+                <span class="text-xs text-slate-400">@(_reclubLoading ? "Loading…" : $"{_reclubEvents.Count} upcoming")</span>
+            </div>
+            <p class="text-slate-500 text-sm mb-4">Pull an upcoming event and its players (with photos) into a new session.</p>
+            @if (_reclubEvents.Count == 0 && !_reclubLoading)
+            {
+                <p class="text-sm text-slate-400">No ReClub events available.</p>
+            }
+            else
+            {
+                <div class="divide-y divide-slate-100">
+                    @foreach (var ev in _reclubEvents)
+                    {
+                        <div class="flex items-center justify-between py-3">
+                            <div>
+                                <div class="font-medium">@ev.Name</div>
+                                <div class="text-xs text-slate-400">@ev.StartsAt.LocalDateTime.ToString("ddd, MMM d · h:mm tt") · @ev.Venue · @ev.Players.Count players</div>
+                            </div>
+                            <button @onclick="() => ImportEvent(ev.ExternalId)" disabled="@_busy"
+                                    class="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-3 py-2 text-sm font-medium disabled:opacity-50">Import</button>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-6">
+            <h2 class="font-semibold mb-4">New session</h2>
+            <div class="grid sm:grid-cols-2 gap-4">
+                <label class="block">
+                    <span class="block text-sm text-slate-600 mb-1.5">Session name</span>
+                    <input @bind="_name" class="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                </label>
+                <label class="block">
+                    <span class="block text-sm text-slate-600 mb-1.5">Courts</span>
+                    <input type="number" min="1" max="20" @bind="_courts" class="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                </label>
+                <label class="block">
+                    <span class="block text-sm text-slate-600 mb-1.5">Game length (minutes)</span>
+                    <input type="number" min="1" max="60" @bind="_durMin" class="w-full rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                </label>
+            </div>
+
+            <div class="flex flex-wrap gap-5 mt-5">
+                <button @onclick="() => _balanced = !_balanced" class="flex items-center gap-2 text-sm">
+                    <span class="@($"h-5 w-9 rounded-full transition relative {(_balanced ? "bg-teal-600" : "bg-slate-300")}")">
+                        <span class="@($"absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all {(_balanced ? "left-4" : "left-0.5")}")"></span>
+                    </span>
+                    <span class="text-slate-700">Balance teams by skill</span>
+                </button>
+                <button @onclick="() => _autoAdvance = !_autoAdvance" class="flex items-center gap-2 text-sm">
+                    <span class="@($"h-5 w-9 rounded-full transition relative {(_autoAdvance ? "bg-teal-600" : "bg-slate-300")}")">
+                        <span class="@($"absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all {(_autoAdvance ? "left-4" : "left-0.5")}")"></span>
+                    </span>
+                    <span class="text-slate-700">Auto-assign when a court frees</span>
+                </button>
+            </div>
+
+            <button @onclick="CreateSession" disabled="@(_busy || string.IsNullOrWhiteSpace(_name))"
+                    class="mt-6 w-full rounded-xl py-3 font-semibold bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-50">
+                Create session
+            </button>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public List<SessionSummaryDto> Sessions { get; set; } = new();
+    [Parameter] public Guid? SelectedId { get; set; }
+    [Parameter] public BoardDto? Board { get; set; }
+    [Parameter] public EventCallback<Guid?> OnSelect { get; set; }
+    [Parameter] public EventCallback OnSessionsChanged { get; set; }
+    [Parameter] public EventCallback OnBoardChanged { get; set; }
+
+    private readonly SkillLevel[] _skills =
+        { SkillLevel.Beginner, SkillLevel.LowerIntermediate, SkillLevel.Intermediate, SkillLevel.Advanced, SkillLevel.Pro };
+
+    private string _name = "Friday Open Play";
+    private int _courts = 4;
+    private int _durMin = 11;
+    private bool _balanced = true;
+    private bool _autoAdvance = false;
+
+    private string _playerName = "";
+    private SkillLevel _playerSkill = SkillLevel.Intermediate;
+
+    private bool _busy;
+    private string? Error;
+
+    // ---- ReClub (#5) ----
+    private List<ReClubEvent> _reclubEvents = new();
+    private bool _reclubLoading = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var r = await Sender.Send(new GetReClubEventsQuery());
+        if (r.Succeeded && r.Data is not null) _reclubEvents = r.Data;
+        else Error = r.Error;
+        _reclubLoading = false;
+    }
+
+    private async Task ImportEvent(string externalId)
+    {
+        _busy = true; Error = null;
+        try
+        {
+            var r = await Sender.Send(new ImportReClubEventCommand(externalId));
+            if (!r.Succeeded) { Error = r.Error; return; }
+            await OnSessionsChanged.InvokeAsync();
+            await OnSelect.InvokeAsync(r.Data);
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task CreateSession()
+    {
+        _busy = true; Error = null;
+        try
+        {
+            var r = await Sender.Send(new CreateSessionCommand(
+                Name: _name, NumCourts: _courts, GameDurationSeconds: _durMin * 60,
+                BalancedMode: _balanced, AutoAdvance: _autoAdvance));
+            if (!r.Succeeded) { Error = r.Error; return; }
+            await OnSessionsChanged.InvokeAsync();
+            await OnSelect.InvokeAsync(r.Data);
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task AddPlayer()
+    {
+        if (string.IsNullOrWhiteSpace(_playerName) || SelectedId is not Guid g) return;
+        _busy = true; Error = null;
+        try
+        {
+            var r = await Sender.Send(new AddPlayerCommand(g, _playerName.Trim(), _playerSkill));
+            if (!r.Succeeded) { Error = r.Error; return; }
+            _playerName = "";
+            await OnBoardChanged.InvokeAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task Start()
+    {
+        if (SelectedId is not Guid g) return;
+        _busy = true; Error = null;
+        try
+        {
+            var r = await Sender.Send(new StartSessionCommand(g));
+            if (!r.Succeeded) { Error = r.Error; return; }
+            await OnBoardChanged.InvokeAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteSession(Guid id, string name)
+    {
+        if (!await Confirm($"Delete \"{name}\"? This permanently removes the session and its players."))
+            return;
+        _busy = true; Error = null;
+        try
+        {
+            var r = await Sender.Send(new DeleteSessionCommand(id));
+            if (!r.Succeeded) { Error = r.Error; return; }
+            if (SelectedId == id) await OnSelect.InvokeAsync(null);
+            await OnSessionsChanged.InvokeAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task<bool> Confirm(string message)
+    {
+        try { return await JS.InvokeAsync<bool>("confirm", message); }
+        catch { return true; }
+    }
+
+    private static string SkillLabel(SkillLevel s) => s switch
+    {
+        SkillLevel.LowerIntermediate => "Lower-Int",
+        _ => s.ToString()
+    };
+
+    private static string StatusClass(SessionStatus s) => s switch
+    {
+        SessionStatus.Active => "bg-emerald-50 text-emerald-700",
+        SessionStatus.Paused => "bg-amber-50 text-amber-700",
+        SessionStatus.Upcoming => "bg-teal-50 text-teal-700",
+        _ => "bg-slate-100 text-slate-500"
+    };
+}

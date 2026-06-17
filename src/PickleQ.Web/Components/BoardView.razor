@@ -1,0 +1,666 @@
+@implements IDisposable
+@inject ISender Sender
+@inject SessionNotifier Notifier
+@inject IJSRuntime JS
+
+@if (_board is null)
+{
+    <div class="text-center text-slate-400 py-24">Loading board…</div>
+}
+else
+{
+    var ov = _board.Overview;
+    var paused = _board.Status == SessionStatus.Paused;
+
+    <div class="min-h-screen">
+        <div class="sticky top-0 z-10 bg-white border-b border-slate-200">
+            <div class="max-w-7xl mx-auto px-5 py-3 flex items-center gap-4 flex-wrap">
+                <div class="flex items-center gap-2.5">
+                    <div class="h-8 w-8 rounded-lg bg-teal-600 grid place-items-center text-white text-sm font-bold">PQ</div>
+                    <div>
+                        <div class="font-semibold leading-tight flex items-center gap-2">
+                            @_board.Name
+                            <span class="h-2 w-2 rounded-full bg-emerald-500" title="Live"></span>
+                        </div>
+                        <div class="text-xs text-slate-400 leading-tight">@Fmt(_board.ElapsedSeconds + Since()) elapsed · @_board.Status</div>
+                    </div>
+                </div>
+
+                <div class="flex-1 min-w-0 hidden md:flex items-center gap-2 justify-center">
+                    @Stat("Players", ov.TotalPlayers)
+                    @Stat("Courts", ov.TotalCourts)
+                    @Stat("Active", ov.ActiveCourts)
+                    @Stat("Waiting", ov.WaitingPlayers)
+                    @Stat("Games", ov.CompletedGames)
+                </div>
+
+                <div class="flex items-center gap-2 flex-wrap">
+                    <button @onclick="() => _showAddPlayer = !_showAddPlayer" disabled="@_busy" class="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-sm font-medium disabled:opacity-50">+ Player</button>
+                    <button @onclick="ToggleStats" class="@($"rounded-lg border px-3 py-2 text-sm font-medium {(_showStats ? "border-teal-600 bg-teal-50 text-teal-700" : "border-slate-300 hover:bg-slate-50")}")">Stats</button>
+                    <a href="@($"/display/{SessionId}")" target="_blank" class="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-sm font-medium">Display ↗</a>
+                    @if (paused)
+                    {
+                        <button @onclick="ResumeSession" disabled="@_busy" class="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-sm font-medium disabled:opacity-50">▶ Resume</button>
+                    }
+                    else
+                    {
+                        <button @onclick="PauseSession" disabled="@_busy" class="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-sm font-medium disabled:opacity-50">⏸ Pause</button>
+                    }
+                    <button @onclick="EndSession" disabled="@_busy" class="rounded-lg border border-red-200 text-red-600 hover:bg-red-50 px-3 py-2 text-sm font-medium disabled:opacity-50">■ End</button>
+                    <button @onclick="DeleteSession" disabled="@_busy" title="Delete session" class="rounded-lg border border-red-200 text-red-600 hover:bg-red-50 px-3 py-2 text-sm font-medium disabled:opacity-50">Delete</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="max-w-7xl mx-auto px-5 py-5">
+            @if (_error is not null)
+            {
+                <div class="mb-4 rounded-lg bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-2">@_error</div>
+            }
+
+            @* Add a player mid-session (they enter the waiting queue immediately) *@
+            @if (_showAddPlayer)
+            {
+                <div class="mb-5 bg-white border border-slate-200 rounded-2xl shadow-sm p-4 flex gap-2 flex-wrap items-center">
+                    <input @bind="_newName" @bind:event="oninput" placeholder="Player name"
+                           class="flex-1 min-w-[160px] rounded-lg border border-slate-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-teal-500" />
+                    <select @bind="_newSkill" class="rounded-lg border border-slate-300 px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-teal-500">
+                        @foreach (var s in _skills)
+                        {
+                            <option value="@s">@SkillLabel(s)</option>
+                        }
+                    </select>
+                    <button @onclick="AddPlayerRunning" disabled="@(_busy || string.IsNullOrWhiteSpace(_newName))"
+                            class="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm font-medium disabled:opacity-50">Add to queue</button>
+                </div>
+            }
+
+            @* Stats: wins / losses / games / play time *@
+            @if (_showStats)
+            {
+                <div class="mb-5 bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+                    <div class="px-5 py-3 border-b border-slate-100"><h3 class="font-semibold">Player stats</h3></div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-sm">
+                            <thead class="text-left text-slate-400 text-xs uppercase tracking-wide">
+                                <tr class="border-b border-slate-100">
+                                    <th class="px-5 py-2 font-medium">Player</th>
+                                    <th class="px-3 py-2 font-medium text-right">Wins</th>
+                                    <th class="px-3 py-2 font-medium text-right">Losses</th>
+                                    <th class="px-3 py-2 font-medium text-right">Games</th>
+                                    <th class="px-3 py-2 font-medium text-right">Play time</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var st in _stats)
+                                {
+                                    <tr class="border-b border-slate-50">
+                                        <td class="px-5 py-2.5"><span class="inline-flex items-center gap-2">@Avatar(st.PhotoUrl, st.Skill, 22)<span class="font-medium">@st.Name</span></span></td>
+                                        <td class="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-600">@st.Wins</td>
+                                        <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-500">@st.Losses</td>
+                                        <td class="px-3 py-2.5 text-right font-mono tabular-nums">@st.GamesPlayed</td>
+                                        <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-500">@Fmt(st.TotalPlaySeconds)</td>
+                                    </tr>
+                                }
+                                @if (_stats.Count == 0)
+                                {
+                                    <tr><td colspan="5" class="px-5 py-6 text-center text-slate-400">No stats yet — play a few games.</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+
+            <div class="grid lg:grid-cols-3 gap-5">
+                <div class="lg:col-span-2 grid sm:grid-cols-2 gap-4">
+                    @foreach (var c in _board.Courts)
+                    {
+                        @if (c.Status == CourtStatus.Playing && c.Game is not null)
+                        {
+                            var g = c.Game;
+                            var since = g.IsPaused ? 0 : Since();
+                            var elapsed = g.ElapsedSeconds + since;
+                            var remaining = g.DurationSeconds - elapsed;
+                            var over = remaining < 0;
+                            var warn = !over && remaining <= 90;
+                            var ink = over ? "text-red-600" : warn ? "text-amber-500" : "text-emerald-600";
+                            var bar = over ? "bg-red-500" : warn ? "bg-amber-400" : "bg-emerald-500";
+                            var pct = Math.Max(0, Math.Min(100, (double)elapsed / Math.Max(1, g.DurationSeconds) * 100));
+
+                            <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 flex flex-col">
+                                <div class="flex items-center justify-between mb-3">
+                                    <span class="font-semibold">@c.Label</span>
+                                    <span class="@($"inline-flex items-center gap-1.5 text-xs font-medium {ink}")">
+                                        <span class="@($"h-2 w-2 rounded-full {bar}")"></span>
+                                        @(g.IsPaused ? "Paused" : over ? "Overtime" : "Playing")
+                                    </span>
+                                </div>
+                                <div class="@($"font-mono tabular-nums text-4xl font-bold text-center {ink}")">
+                                    @(over ? $"+{Fmt(-remaining)}" : Fmt(remaining))
+                                </div>
+                                <div class="h-1.5 rounded-full bg-slate-100 overflow-hidden my-3">
+                                    <div class="@($"h-full {bar}")" style="@($"width:{pct.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}%")"></div>
+                                </div>
+                                <div class="grid grid-cols-2 gap-2 text-sm mb-4">
+                                    <div class="bg-slate-50 rounded-lg p-2">
+                                        <div class="text-[10px] uppercase tracking-wide text-slate-400 mb-1">Team A</div>
+                                        @foreach (var p in g.TeamA)
+                                        {
+                                            <div class="flex items-center gap-1.5 py-0.5">@Avatar(p.PhotoUrl, p.Skill, 16)<span class="truncate">@p.Name</span></div>
+                                        }
+                                    </div>
+                                    <div class="bg-slate-50 rounded-lg p-2">
+                                        <div class="text-[10px] uppercase tracking-wide text-slate-400 mb-1">Team B</div>
+                                        @foreach (var p in g.TeamB)
+                                        {
+                                            <div class="flex items-center gap-1.5 py-0.5">@Avatar(p.PhotoUrl, p.Skill, 16)<span class="truncate">@p.Name</span></div>
+                                        }
+                                    </div>
+                                </div>
+                                <div class="mt-auto">
+                                    <div class="flex gap-2 mb-2">
+                                        @if (g.IsPaused)
+                                        {
+                                            <button @onclick="() => ResumeGame(g.GameId)" disabled="@_busy" class="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-sm font-medium disabled:opacity-50">▶</button>
+                                        }
+                                        else
+                                        {
+                                            <button @onclick="() => PauseGame(g.GameId)" disabled="@_busy" class="rounded-lg border border-slate-300 hover:bg-slate-50 px-3 py-2 text-sm font-medium disabled:opacity-50">⏸</button>
+                                        }
+                                        <button @onclick="() => EndGame(c.CourtId, null)" disabled="@_busy" class="flex-1 rounded-lg border border-slate-300 hover:bg-slate-50 py-2 text-sm font-medium disabled:opacity-50">End (no score)</button>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-2">
+                                        <button @onclick="() => EndGame(c.CourtId, 1)" disabled="@_busy" class="rounded-lg bg-slate-900 hover:bg-black text-white py-2 text-xs font-semibold disabled:opacity-50">Team A won</button>
+                                        <button @onclick="() => EndGame(c.CourtId, 2)" disabled="@_busy" class="rounded-lg bg-slate-900 hover:bg-black text-white py-2 text-xs font-semibold disabled:opacity-50">Team B won</button>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            var sug = SuggestionFor(c.CourtId);
+                            <div class="bg-white border border-dashed border-slate-300 rounded-2xl p-4 flex flex-col">
+                                <div class="flex items-center justify-between mb-3">
+                                    <span class="font-semibold">@c.Label</span>
+                                    <span class="text-xs font-medium text-teal-600 inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-teal-400"></span> Open</span>
+                                </div>
+                                @if (_override)
+                                {
+                                    <p class="text-sm text-slate-500 mb-3">Assign your selected four to this court.</p>
+                                    <button @onclick="() => AssignPicked(c.CourtId)" disabled="@(_picked.Count != 4 || _busy)"
+                                            class="@($"mt-auto rounded-lg py-2.5 text-sm font-semibold {(_picked.Count == 4 ? "bg-teal-600 hover:bg-teal-700 text-white" : "bg-slate-100 text-slate-400 cursor-not-allowed")}")">
+                                        Assign selected (@_picked.Count/4)
+                                    </button>
+                                }
+                                else if (sug is not null && sug.PlayerIds.Count == 4)
+                                {
+                                    <div class="text-[10px] uppercase tracking-wide text-slate-400 mb-2">Suggested next four</div>
+                                    <div class="space-y-1.5 mb-4">
+                                        @foreach (var id in sug.PlayerIds)
+                                        {
+                                            var e = GetEntry(id);
+                                            @if (e is not null)
+                                            {
+                                                <div class="flex items-center gap-2 text-sm">
+                                                    <span class="@($"h-1.5 w-1.5 rounded-full {SkillDot(e.Skill)}")"></span>
+                                                    <span class="flex-1 truncate">@e.Name</span>
+                                                    <span class="font-mono text-xs text-slate-400 tabular-nums">@(e.GamesPlayed)g · @Fmt(e.WaitSeconds + Since())</span>
+                                                </div>
+                                            }
+                                        }
+                                    </div>
+                                    <button @onclick="() => AssignSuggested(c.CourtId)" disabled="@_busy" class="mt-auto rounded-lg bg-teal-600 hover:bg-teal-700 text-white py-2.5 text-sm font-semibold disabled:opacity-50">Assign these</button>
+                                }
+                                else
+                                {
+                                    <div class="flex-1 grid place-items-center text-center py-6"><p class="text-sm text-slate-400">Waiting for enough players…</p></div>
+                                }
+                            </div>
+                        }
+                    }
+                </div>
+
+                <div class="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden self-start">
+                    <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                        <h3 class="font-semibold">Up next <span class="text-slate-400 font-normal">(@(_queue?.Queue.Count ?? 0))</span></h3>
+                        <button @onclick="ToggleOverride" class="@($"text-xs font-medium rounded-md px-2 py-1 {(_override ? "bg-teal-600 text-white" : "text-teal-700 hover:bg-teal-50")}")">@(_override ? "Picking…" : "Override")</button>
+                    </div>
+                    @if (_override)
+                    {
+                        <div class="px-4 py-2 bg-teal-50 text-xs text-teal-800 border-b border-teal-100">Tap to choose any four (@_picked.Count/4), then press <b>Assign</b> on a free court.</div>
+                    }
+                    <div class="max-h-[60vh] overflow-y-auto divide-y divide-slate-50">
+                        @if (_queue is null || _queue.Queue.Count == 0)
+                        {
+                            <p class="text-sm text-slate-400 text-center py-8">No one waiting.</p>
+                        }
+                        else
+                        {
+                            var maxScore = Math.Max(0.0001, _queue.Queue[0].Score);
+                            @for (var idx = 0; idx < _queue.Queue.Count; idx++)
+                            {
+                                var e = _queue.Queue[idx];
+                                var sel = _picked.Contains(e.PlayerId);
+                                var badge = sel ? "bg-teal-600 text-white" : idx < 4 ? "bg-teal-100 text-teal-700" : "bg-slate-100 text-slate-500";
+                                var width = (e.Score / maxScore) * 100;
+                                <button @onclick="() => TogglePick(e.PlayerId)" disabled="@(!_override)"
+                                        class="@($"w-full text-left px-4 py-2.5 flex items-center gap-3 {(_override ? "hover:bg-slate-50 cursor-pointer" : "cursor-default")} {(sel ? "bg-teal-50" : "")}")">
+                                    <span class="@($"h-6 w-6 shrink-0 grid place-items-center rounded-full text-xs font-bold {badge}")">@(sel ? _picked.IndexOf(e.PlayerId) + 1 : idx + 1)</span>
+                                    <div class="flex-1 min-w-0">
+                                        <div class="flex items-center gap-2"><span class="@($"h-2 w-2 rounded-full {SkillDot(e.Skill)}")"></span><span class="font-medium truncate">@e.Name</span></div>
+                                        <div class="mt-1 h-1.5 rounded-full bg-slate-100 overflow-hidden"><div class="h-full bg-teal-500" style="@($"width:{width.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}%")"></div></div>
+                                    </div>
+                                    <div class="text-right shrink-0">
+                                        <div class="font-mono text-xs text-slate-500 tabular-nums">@Fmt(e.WaitSeconds + Since())</div>
+                                        <div class="text-[10px] text-slate-400">@e.GamesPlayed games</div>
+                                    </div>
+                                </button>
+                            }
+                        }
+                    </div>
+                </div>
+            </div>
+
+            @* On deck: editable upcoming groups — drag a player onto another to swap, or tap two players *@
+            @if (_onDeck.Count > 0)
+            {
+                <div class="mt-6">
+                    <div class="flex items-center justify-between mb-3 flex-wrap gap-1">
+                        <h3 class="font-semibold text-slate-700">On deck</h3>
+                        <span class="text-xs text-slate-400">Drag a player onto another to swap — or tap two players</span>
+                    </div>
+                    <div class="grid sm:grid-cols-3 gap-4">
+                        @for (var grp = 0; grp < 3; grp++)
+                        {
+                            var ids = _onDeck.Skip(grp * 4).Take(4).ToList();
+                            var canAssign = ids.Count == 4 && _board!.Courts.Any(c => c.Status == CourtStatus.Available);
+                            <div class="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 flex flex-col"
+                                 @ondragover:preventDefault="true" @ondrop="() => OnDropOnGroup(grp)">
+                                <div class="flex items-center justify-between mb-2">
+                                    <span class="text-[10px] uppercase tracking-wide text-slate-400">Next up @(grp + 1)</span>
+                                    <span class="h-6 w-6 grid place-items-center rounded-full bg-slate-100 text-slate-500 text-xs font-bold">@(grp + 1)</span>
+                                </div>
+                                @if (ids.Count == 0)
+                                {
+                                    <p class="text-sm text-slate-300 py-3 text-center">—</p>
+                                }
+                                else
+                                {
+                                    <div class="space-y-1.5 mb-3">
+                                        @foreach (var id in ids)
+                                        {
+                                            var e = GetEntry(id);
+                                            @if (e is not null)
+                                            {
+                                                var picked = _swapSelect == id;
+                                                <div draggable="true"
+                                                     @ondragstart="() => OnDragStart(id)"
+                                                     @ondragover:preventDefault="true"
+                                                     @ondrop:stopPropagation="true"
+                                                     @ondrop="() => OnDropOnPlayer(id)"
+                                                     @onclick="() => OnTapPlayer(id)"
+                                                     class="@($"flex items-center gap-2 text-sm rounded-lg px-2 py-1.5 cursor-move select-none border {(picked ? "border-teal-500 bg-teal-50 ring-1 ring-teal-500" : "border-transparent hover:bg-slate-50")}")">
+                                                    <span class="@($"h-1.5 w-1.5 rounded-full {SkillDot(e.Skill)}")"></span>
+                                                    <span class="flex-1 truncate">@e.Name</span>
+                                                    <span class="font-mono text-xs text-slate-400 tabular-nums">@(e.GamesPlayed)g · @Fmt(e.WaitSeconds + Since())</span>
+                                                </div>
+                                            }
+                                        }
+                                    </div>
+                                    <button @onclick="() => AssignOnDeck(ids)" disabled="@(!canAssign || _busy)"
+                                            class="@($"mt-auto rounded-lg py-2 text-xs font-semibold {(canAssign ? "bg-teal-600 hover:bg-teal-700 text-white" : "bg-slate-100 text-slate-400 cursor-not-allowed")}")">
+                                        Assign to open court
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public Guid SessionId { get; set; }
+    [Parameter] public EventCallback OnExit { get; set; }
+
+    private BoardDto? _board;
+    private QueueDto? _queue;
+    private DateTime _loadedAt = DateTime.UtcNow;
+    private bool _busy;
+    private string? _error;
+    private bool _override;
+    private readonly List<Guid> _picked = new();
+    private System.Timers.Timer? _timer;
+    private int _ticks;
+
+    // On-deck (upcoming groups) editable arrangement
+    private readonly List<Guid> _onDeck = new();
+    private Guid? _dragId;
+    private Guid? _swapSelect;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Reload();
+        Notifier.Changed += OnNotified;
+        _timer = new System.Timers.Timer(1000) { AutoReset = true };
+        _timer.Elapsed += OnTick;
+        _timer.Start();
+    }
+
+    private async void OnTick(object? sender, System.Timers.ElapsedEventArgs e)
+    {
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                _ticks++;
+                if (_ticks % 10 == 0) await Reload();
+                StateHasChanged();
+            });
+        }
+        catch { /* ignore timer races during teardown */ }
+    }
+
+    // Deferred so a publish raised inside a command handler doesn't reenter the same DbContext.
+    private Task OnNotified(Guid id)
+    {
+        if (id == SessionId) _ = ReloadDeferred();
+        return Task.CompletedTask;
+    }
+
+    private async Task ReloadDeferred()
+    {
+        try
+        {
+            await Task.Yield();
+            await InvokeAsync(async () => { await Reload(); StateHasChanged(); });
+        }
+        catch { }
+    }
+
+    private async Task Reload()
+    {
+        var b = await Sender.Send(new GetBoardQuery(SessionId));
+        if (b.Succeeded) _board = b.Data;
+        var q = await Sender.Send(new GetQueueQuery(SessionId));
+        if (q.Succeeded) _queue = q.Data;
+        SyncOnDeck();
+        if (_showStats) await LoadStats();
+        _loadedAt = DateTime.UtcNow;
+    }
+
+    private async Task Do(Func<Task<bool>> action)
+    {
+        _busy = true; _error = null; StateHasChanged();
+        var ok = false;
+        try { ok = await action(); }
+        catch (Exception ex) { _error = ex.Message; }
+        _busy = false; StateHasChanged();
+        if (ok) await Notifier.BroadcastAsync(SessionId);
+        else { await Reload(); StateHasChanged(); }
+    }
+
+    private Task AssignSuggested(Guid courtId)
+    {
+        var sug = SuggestionFor(courtId);
+        if (sug is null) return Task.CompletedTask;
+        var ids = sug.PlayerIds;
+        return Do(async () =>
+        {
+            var r = await Sender.Send(new AssignCourtCommand(SessionId, courtId, ids));
+            if (!r.Succeeded) { _error = r.Error; return false; }
+            return true;
+        });
+    }
+
+    private Task AssignPicked(Guid courtId)
+    {
+        var ids = _picked.ToList();
+        return Do(async () =>
+        {
+            var r = await Sender.Send(new AssignCourtCommand(SessionId, courtId, ids));
+            if (!r.Succeeded) { _error = r.Error; return false; }
+            _picked.Clear(); _override = false; return true;
+        });
+    }
+
+    private Task EndGame(Guid courtId, int? winningTeam) => Do(async () =>
+    {
+        var r = await Sender.Send(new EndGameCommand(SessionId, courtId, winningTeam));
+        if (!r.Succeeded) { _error = r.Error; return false; }
+        return true;
+    });
+
+    private Task PauseGame(Guid gameId) => Do(async () =>
+    {
+        var r = await Sender.Send(new PauseGameCommand(gameId, false));
+        if (!r.Succeeded) { _error = r.Error; return false; }
+        return true;
+    });
+
+    private Task ResumeGame(Guid gameId) => Do(async () =>
+    {
+        var r = await Sender.Send(new PauseGameCommand(gameId, true));
+        if (!r.Succeeded) { _error = r.Error; return false; }
+        return true;
+    });
+
+    private Task PauseSession() => Do(async () =>
+    {
+        var r = await Sender.Send(new SetSessionStatusCommand(SessionId, SessionAction.Pause));
+        if (!r.Succeeded) { _error = r.Error; return false; }
+        return true;
+    });
+
+    private Task ResumeSession() => Do(async () =>
+    {
+        var r = await Sender.Send(new SetSessionStatusCommand(SessionId, SessionAction.Resume));
+        if (!r.Succeeded) { _error = r.Error; return false; }
+        return true;
+    });
+
+    private async Task EndSession()
+    {
+        await Do(async () =>
+        {
+            var r = await Sender.Send(new SetSessionStatusCommand(SessionId, SessionAction.End));
+            if (!r.Succeeded) { _error = r.Error; return false; }
+            return true;
+        });
+        await OnExit.InvokeAsync();
+    }
+
+    private async Task DeleteSession()
+    {
+        var name = _board?.Name ?? "this session";
+        bool ok;
+        try { ok = await JS.InvokeAsync<bool>("confirm", $"Delete \"{name}\"? This permanently removes the session, its players and games."); }
+        catch { ok = true; }
+        if (!ok) return;
+
+        _busy = true; _error = null; StateHasChanged();
+        try
+        {
+            var r = await Sender.Send(new DeleteSessionCommand(SessionId));
+            if (!r.Succeeded) { _error = r.Error; _busy = false; StateHasChanged(); return; }
+        }
+        catch (Exception ex) { _error = ex.Message; _busy = false; StateHasChanged(); return; }
+
+        _busy = false;
+        await OnExit.InvokeAsync();
+    }
+
+    private void ToggleOverride() { _override = !_override; _picked.Clear(); }
+    private void TogglePick(Guid id)
+    {
+        if (!_override) return;
+        if (_picked.Contains(id)) _picked.Remove(id);
+        else if (_picked.Count < 4) _picked.Add(id);
+    }
+
+    // Reconcile the editable on-deck list with the live waiting queue:
+    // keep manual order for players still waiting, drop those who left, append newcomers.
+    private void SyncOnDeck()
+    {
+        var waiting = _queue?.Queue.Select(e => e.PlayerId).ToList() ?? new List<Guid>();
+        var set = waiting.ToHashSet();
+        _onDeck.RemoveAll(id => !set.Contains(id));
+        foreach (var id in waiting)
+            if (!_onDeck.Contains(id)) _onDeck.Add(id);
+        if (_swapSelect is Guid s && !set.Contains(s)) _swapSelect = null;
+    }
+
+    private void OnDragStart(Guid id) => _dragId = id;
+
+    private void OnDropOnPlayer(Guid targetId)
+    {
+        if (_dragId is Guid src && src != targetId) SwapOnDeck(src, targetId);
+        _dragId = null;
+    }
+
+    private void OnDropOnGroup(int grp)
+    {
+        if (_dragId is Guid src) MoveOnDeck(src, grp * 4);
+        _dragId = null;
+    }
+
+    private void OnTapPlayer(Guid id)
+    {
+        if (_swapSelect is null) { _swapSelect = id; return; }
+        if (_swapSelect == id) { _swapSelect = null; return; }
+        SwapOnDeck(_swapSelect.Value, id);
+        _swapSelect = null;
+    }
+
+    private void SwapOnDeck(Guid a, Guid b)
+    {
+        int ia = _onDeck.IndexOf(a), ib = _onDeck.IndexOf(b);
+        if (ia < 0 || ib < 0) return;
+        (_onDeck[ia], _onDeck[ib]) = (_onDeck[ib], _onDeck[ia]);
+    }
+
+    private void MoveOnDeck(Guid id, int index)
+    {
+        var cur = _onDeck.IndexOf(id);
+        if (cur < 0) return;
+        _onDeck.RemoveAt(cur);
+        _onDeck.Insert(Math.Clamp(index, 0, _onDeck.Count), id);
+    }
+
+    private Task AssignOnDeck(List<Guid> ids)
+    {
+        if (ids.Count != 4) return Task.CompletedTask;
+        var court = _board?.Courts.FirstOrDefault(c => c.Status == CourtStatus.Available);
+        if (court is null) { _error = "No open court available."; StateHasChanged(); return Task.CompletedTask; }
+        var courtId = court.CourtId;
+        return Do(async () =>
+        {
+            var r = await Sender.Send(new AssignCourtCommand(SessionId, courtId, ids));
+            if (!r.Succeeded) { _error = r.Error; return false; }
+            return true;
+        });
+    }
+
+    private CourtSuggestionDto? SuggestionFor(Guid courtId) => _queue?.Suggestions.FirstOrDefault(s => s.CourtId == courtId);
+    private QueueEntryDto? GetEntry(Guid id) => _queue?.Queue.FirstOrDefault(e => e.PlayerId == id);
+    private int Since() => _board?.Status == SessionStatus.Paused ? 0 : (int)Math.Max(0, (DateTime.UtcNow - _loadedAt).TotalSeconds);
+
+    private static string Fmt(int secs)
+    {
+        secs = Math.Max(0, secs);
+        return $"{secs / 60}:{(secs % 60):D2}";
+    }
+
+    private static string SkillDot(SkillLevel s) => s switch
+    {
+        SkillLevel.Beginner => "bg-slate-300",
+        SkillLevel.LowerIntermediate => "bg-sky-300",
+        SkillLevel.Intermediate => "bg-teal-400",
+        SkillLevel.Advanced => "bg-indigo-400",
+        SkillLevel.Pro => "bg-fuchsia-500",
+        _ => "bg-slate-300"
+    };
+
+    // ---- Add player while running (#1) ----
+    private bool _showAddPlayer;
+    private string _newName = "";
+    private SkillLevel _newSkill = SkillLevel.Intermediate;
+    private readonly SkillLevel[] _skills =
+        { SkillLevel.Beginner, SkillLevel.LowerIntermediate, SkillLevel.Intermediate, SkillLevel.Advanced, SkillLevel.Pro };
+
+    private static string SkillLabel(SkillLevel s) => s == SkillLevel.LowerIntermediate ? "Lower-Int" : s.ToString();
+
+    private Task AddPlayerRunning()
+    {
+        if (string.IsNullOrWhiteSpace(_newName)) return Task.CompletedTask;
+        var name = _newName.Trim();
+        var skill = _newSkill;
+        return Do(async () =>
+        {
+            var r = await Sender.Send(new AddPlayerCommand(SessionId, name, skill));
+            if (!r.Succeeded) { _error = r.Error; return false; }
+            _newName = "";
+            return true;
+        });
+    }
+
+    // ---- Stats (#4) ----
+    private bool _showStats;
+    private List<PlayerStatDto> _stats = new();
+
+    private async Task ToggleStats()
+    {
+        _showStats = !_showStats;
+        if (_showStats) await LoadStats();
+    }
+
+    private async Task LoadStats()
+    {
+        var r = await Sender.Send(new GetSessionStatsQuery(SessionId));
+        if (r.Succeeded && r.Data is not null) _stats = r.Data;
+    }
+
+    // ---- Photo avatar (#7); falls back to a skill-coloured dot ----
+    private RenderFragment Avatar(string? photo, SkillLevel skill, int px) => builder =>
+    {
+        if (!string.IsNullOrEmpty(photo))
+        {
+            builder.OpenElement(0, "img");
+            builder.AddAttribute(1, "src", photo);
+            builder.AddAttribute(2, "class", "rounded-full object-cover shrink-0");
+            builder.AddAttribute(3, "style", $"width:{px}px;height:{px}px;");
+            builder.CloseElement();
+        }
+        else
+        {
+            builder.OpenElement(4, "span");
+            builder.AddAttribute(5, "class", $"inline-block rounded-full shrink-0 {SkillDot(skill)}");
+            builder.AddAttribute(6, "style", $"width:{Math.Max(6, px / 2)}px;height:{Math.Max(6, px / 2)}px;");
+            builder.CloseElement();
+        }
+    };
+
+    private RenderFragment Stat(string label, int val) => builder =>
+    {
+        builder.OpenElement(0, "div");
+        builder.AddAttribute(1, "class", "flex items-center gap-2 bg-slate-50 rounded-lg px-3 py-1.5 shrink-0");
+        builder.OpenElement(2, "span");
+        builder.AddAttribute(3, "class", "font-mono font-bold tabular-nums");
+        builder.AddContent(4, val);
+        builder.CloseElement();
+        builder.OpenElement(5, "span");
+        builder.AddAttribute(6, "class", "text-xs text-slate-400");
+        builder.AddContent(7, label);
+        builder.CloseElement();
+        builder.CloseElement();
+    };
+
+    public void Dispose()
+    {
+        Notifier.Changed -= OnNotified;
+        if (_timer is not null) { _timer.Elapsed -= OnTick; _timer.Dispose(); }
+    }
+}

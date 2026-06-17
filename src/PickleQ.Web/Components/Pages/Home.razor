@@ -1,0 +1,67 @@
+@page "/"
+@rendermode InteractiveServer
+@inject ISender Sender
+
+@if (_selectedId is Guid sid && _board is not null && (_board.Status == SessionStatus.Active || _board.Status == SessionStatus.Paused))
+{
+    <BoardView SessionId="sid" OnExit="ExitToPicker" />
+}
+else if (_selectedId is not null && _board is not null && (_board.Status == SessionStatus.Completed || _board.Status == SessionStatus.Archived))
+{
+    <div class="max-w-md mx-auto px-5 py-24 text-center">
+        <h1 class="text-xl font-bold mb-2">Session ended</h1>
+        <p class="text-slate-500 text-sm mb-6">@_board.Name is @(_board.Status.ToString().ToLower()).</p>
+        <button @onclick="ExitToPicker" class="rounded-lg bg-teal-600 hover:bg-teal-700 text-white px-4 py-2 text-sm font-medium">Back to sessions</button>
+    </div>
+}
+else if (_selectedId is not null && _board is null)
+{
+    <div class="text-center text-slate-400 py-24">Loading session…</div>
+}
+else
+{
+    <SetupView Sessions="_sessions"
+               SelectedId="_selectedId"
+               Board="_board"
+               OnSelect="OnSelect"
+               OnSessionsChanged="LoadSessions"
+               OnBoardChanged="LoadBoard" />
+}
+
+@code {
+    private List<SessionSummaryDto> _sessions = new();
+    private Guid? _selectedId;
+    private BoardDto? _board;
+
+    protected override async Task OnInitializedAsync() => await LoadSessions();
+
+    private async Task LoadSessions()
+    {
+        var r = await Sender.Send(new ListSessionsQuery());
+        if (r.Succeeded && r.Data is not null) _sessions = r.Data;
+        StateHasChanged();
+    }
+
+    private async Task OnSelect(Guid? id)
+    {
+        _selectedId = id;
+        _board = null;
+        if (id is not null) await LoadBoard();
+        StateHasChanged();
+    }
+
+    private async Task LoadBoard()
+    {
+        if (_selectedId is not Guid g) { _board = null; return; }
+        var r = await Sender.Send(new GetBoardQuery(g));
+        _board = r.Succeeded ? r.Data : null;
+        StateHasChanged();
+    }
+
+    private async Task ExitToPicker()
+    {
+        _selectedId = null;
+        _board = null;
+        await LoadSessions();
+    }
+}
